@@ -4,9 +4,10 @@ name: Deploy to Vercel (prebuilt)
 # 因此改为在 GitHub Actions 完成安装与构建，再把产物以 prebuilt 方式直传部署，
 # 完全绕过 Vercel 的 install 阶段。
 
+# 线上部署已统一走 Cloudflare Workers Builds（push main 自动构建并上线 Worker），
+# Vercel 不再随 push 自动部署，仅保留手动触发。
+
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
