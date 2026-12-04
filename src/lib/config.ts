@@ -56,6 +56,9 @@ export const API_CONFIG = {
 
 // 在模块加载时根据环境决定配置来源
 let cachedConfig: AdminConfig;
+let cachedConfigAt = 0;
+// 多实例部署时各实例的内存缓存不会互相失效，超过有效期后重新读库
+const CONFIG_CACHE_TTL_MS = 30 * 1000;
 
 
 // 从配置文件补充管理员配置
@@ -295,8 +298,8 @@ async function getInitConfig(configFile: string, subConfig: {
 }
 
 export async function getConfig(): Promise<AdminConfig> {
-  // 直接使用内存缓存
-  if (cachedConfig) {
+  // 使用内存缓存，超过有效期后重新读库，让后台的配置改动能尽快在各实例生效
+  if (cachedConfig && Date.now() - cachedConfigAt < CONFIG_CACHE_TTL_MS) {
     return cachedConfig;
   }
 
@@ -306,7 +309,16 @@ export async function getConfig(): Promise<AdminConfig> {
     adminConfig = await db.getAdminConfig();
   } catch (e) {
     console.error('获取管理员配置失败:', e);
+    // 已有缓存时继续沿用，没有缓存则直接报错。
+    // 不能用空配置顶替：一旦缓存，本实例会一直表现为没有源，回写时还会把空配置写进数据库
+    if (cachedConfig) {
+      cachedConfigAt = Date.now();
+      return cachedConfig;
+    }
+    throw e;
   }
+
+  const isFirstLoad = !cachedConfig;
 
   // db 中无配置，执行一次初始化
   if (!adminConfig) {
@@ -314,7 +326,15 @@ export async function getConfig(): Promise<AdminConfig> {
   }
   adminConfig = configSelfCheck(adminConfig);
   cachedConfig = adminConfig;
-  db.saveAdminConfig(cachedConfig);
+  cachedConfigAt = Date.now();
+  // 只在本实例首次加载时回写自检结果，刷新缓存时不写库
+  if (isFirstLoad) {
+    try {
+      await db.saveAdminConfig(cachedConfig);
+    } catch (e) {
+      console.error('回写管理员配置失败:', e);
+    }
+  }
   return cachedConfig;
 }
 
@@ -411,6 +431,7 @@ export async function resetConfig() {
   }
   const adminConfig = await getInitConfig(originConfig.ConfigFile, originConfig.ConfigSubscribtion);
   cachedConfig = adminConfig;
+  cachedConfigAt = Date.now();
   await db.saveAdminConfig(adminConfig);
 
   return;
@@ -477,4 +498,5 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
 
 export async function setCachedConfig(config: AdminConfig) {
   cachedConfig = config;
+  cachedConfigAt = Date.now();
 }

@@ -48,29 +48,32 @@ export function generateStorageKey(source: string, id: string): string {
 // 导出便捷方法
 export class DbManager {
   private storage: IStorage;
-  private migrationPromise: Promise<void> | null = null;
+  private migrated = false;
 
   constructor() {
     this.storage = getStorage();
-    // 启动时自动触发数据迁移（异步，不阻塞构造）
-    if (this.storage && typeof this.storage.migrateData === 'function') {
-      this.migrationPromise = this.storage.migrateData().then(async () => {
+  }
+
+  /**
+   * 首次需要时在当前请求内完成迁移。
+   * 迁移的 Promise 不能跨请求共享：Cloudflare Workers 不允许等待由已结束的请求创建的 Promise，
+   * 否则首个请求先于迁移结束返回后，本实例上所有读取播放记录/收藏的请求都会报错。
+   * 迁移本身会检查完成标记，重复调用是安全的。
+   */
+  private async ensureMigrated(): Promise<void> {
+    if (this.migrated) return;
+    try {
+      if (this.storage && typeof this.storage.migrateData === 'function') {
+        await this.storage.migrateData();
         // 数据结构迁移完成后，执行密码哈希迁移
         if (typeof this.storage.migratePasswords === 'function') {
           await this.storage.migratePasswords();
         }
-      }).catch((err) => {
-        console.error('数据迁移异常:', err);
-      });
+      }
+    } catch (err) {
+      console.error('数据迁移异常:', err);
     }
-  }
-
-  /** 等待迁移完成（内部方法，首次调用后 migrationPromise 会被置空） */
-  private async ensureMigrated(): Promise<void> {
-    if (this.migrationPromise) {
-      await this.migrationPromise;
-      this.migrationPromise = null;
-    }
+    this.migrated = true;
   }
 
   // 播放记录相关方法
