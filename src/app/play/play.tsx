@@ -42,6 +42,9 @@ interface WakeLockSentinel {
   removeEventListener(type: 'release', listener: () => void): void;
 }
 
+// 播放中鼠标静置多久后进入 CSS 全屏
+const AUTO_FULLSCREEN_IDLE_MS = 3000;
+
 function PlayPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -205,6 +208,135 @@ function PlayPageClient() {
 
   // Wake Lock 相关
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+
+  // 锁屏 / 自动全屏相关
+  const lockMaskRef = useRef<HTMLDivElement | null>(null);
+  const autoFullscreenTimerRef = useRef<NodeJS.Timeout | null>(null);
+  // 手动退出全屏后抑制自动进入，直到下一次 play（重新播放）才解除
+  const autoFullscreenSuppressedRef = useRef(false);
+
+  // -----------------------------------------------------------------------------
+  // 锁屏 + 自动全屏（Utils）
+  // -----------------------------------------------------------------------------
+
+  const clearAutoFullscreenTimer = () => {
+    if (autoFullscreenTimerRef.current) {
+      clearTimeout(autoFullscreenTimerRef.current);
+      autoFullscreenTimerRef.current = null;
+    }
+  };
+
+  const scheduleAutoFullscreen = () => {
+    clearAutoFullscreenTimer();
+    const art = artPlayerRef.current;
+    if (!art) return;
+    if (autoFullscreenSuppressedRef.current) return;
+    if (!art.playing) return;
+    if (art.fullscreen || art.fullscreenWeb) return;
+
+    autoFullscreenTimerRef.current = setTimeout(() => {
+      const player = artPlayerRef.current;
+      if (!player) return;
+      if (autoFullscreenSuppressedRef.current) return;
+      if (!player.playing) return;
+      if (player.fullscreen || player.fullscreenWeb) return;
+      player.fullscreenWeb = true;
+    }, AUTO_FULLSCREEN_IDLE_MS);
+  };
+
+  // 用户有动作（移动 / 按键）：重置静置计时；已抑制时忽略
+  const handleUserActivity = () => {
+    if (autoFullscreenSuppressedRef.current) return;
+    scheduleAutoFullscreen();
+  };
+
+  const unlockPlayer = () => {
+    const art = artPlayerRef.current;
+    if (!art) return;
+    if (lockMaskRef.current) lockMaskRef.current.style.display = 'none';
+    const $player = art.template.$player as HTMLElement;
+    $player.classList.remove('art-lock');
+    art.isLock = false;
+    art.notice.show = '已解锁';
+  };
+
+  const lockPlayer = () => {
+    const art = artPlayerRef.current;
+    if (!art || !lockMaskRef.current) return;
+    lockMaskRef.current.style.display = 'block';
+    const $player = art.template.$player as HTMLElement;
+    // 复用 ArtPlayer 内置 lock 类的样式（把控制栏移出可视区）
+    $player.classList.add('art-lock');
+    art.isLock = true;
+    clearAutoFullscreenTimer();
+  };
+
+  // 在播放器内部创建锁屏覆盖层：拦截所有点击/触摸，仅保留一个解锁按钮
+  const buildLockMask = () => {
+    const art = artPlayerRef.current;
+    if (!art) return;
+    const $player = art.template.$player as HTMLElement;
+    const old = $player.querySelector('.luna-lock-mask');
+    if (old) old.remove();
+
+    const mask = document.createElement('div');
+    mask.className = 'luna-lock-mask';
+    mask.style.cssText =
+      'position:absolute;inset:0;z-index:65;display:none;background:transparent;';
+
+    const stopAll = (e: Event) => e.stopPropagation();
+    [
+      'click',
+      'dblclick',
+      'mousedown',
+      'mouseup',
+      'pointerdown',
+      'pointerup',
+      'pointermove',
+      'contextmenu',
+      'touchstart',
+      'touchend',
+    ].forEach((ev) => mask.addEventListener(ev, stopAll, { passive: true }));
+
+    // 锁定期间禁止拖动滚动页面（wheel 同理），避免画面被滚走
+    const stopScroll = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    mask.addEventListener('touchmove', stopScroll, { passive: false });
+    mask.addEventListener('wheel', stopScroll, { passive: false });
+
+    const unlockBtn = document.createElement('button');
+    unlockBtn.type = 'button';
+    unlockBtn.title = '点击解锁屏幕';
+    unlockBtn.setAttribute('aria-label', '解锁屏幕');
+    unlockBtn.style.cssText =
+      'position:absolute;left:16px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:0;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.55);color:#fff;opacity:0.85;';
+    unlockBtn.innerHTML =
+      '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.7-1.3"/></svg>';
+    unlockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      unlockPlayer();
+    });
+    [
+      'dblclick',
+      'mousedown',
+      'mouseup',
+      'pointerdown',
+      'pointerup',
+      'touchstart',
+      'touchmove',
+      'touchend',
+    ].forEach((ev) =>
+      unlockBtn.addEventListener(ev, (e) => e.stopPropagation(), {
+        passive: true,
+      })
+    );
+
+    mask.appendChild(unlockBtn);
+    $player.appendChild(mask);
+    lockMaskRef.current = mask;
+  };
 
   // -----------------------------------------------------------------------------
   // 工具函数（Utils）
@@ -474,8 +606,17 @@ function PlayPageClient() {
 
   // 清理播放器资源的统一函数
   const cleanupPlayer = () => {
+    clearAutoFullscreenTimer();
+    autoFullscreenSuppressedRef.current = false;
+    lockMaskRef.current = null;
+
     if (artPlayerRef.current) {
       try {
+        // 若处于 CSS 全屏，先退出以恢复 DOM 位置
+        if (artPlayerRef.current.fullscreenWeb) {
+          artPlayerRef.current.fullscreenWeb = false;
+        }
+
         // 销毁 HLS 实例
         if (artPlayerRef.current.video && artPlayerRef.current.video.hls) {
           artPlayerRef.current.video.hls.destroy();
@@ -1317,7 +1458,8 @@ function PlayPageClient() {
         hotkey: false,
         fastForward: true,
         autoOrientation: true,
-        lock: true,
+        // 关闭内置锁（桌面端单击仍会触发播放/暂停），改用自定义覆盖层锁屏
+        lock: false,
         moreVideoAttr: {
           crossOrigin: 'anonymous',
         },
@@ -1486,6 +1628,15 @@ function PlayPageClient() {
               handleNextEpisode();
             },
           },
+          {
+            position: 'right',
+            index: 15,
+            html: '<i class="art-icon flex"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></i>',
+            tooltip: '锁定屏幕',
+            click: function () {
+              lockPlayer();
+            },
+          },
         ],
       });
 
@@ -1517,6 +1668,39 @@ function PlayPageClient() {
       if (artPlayerRef.current && !artPlayerRef.current.paused) {
         requestWakeLock();
       }
+
+      // 创建锁屏覆盖层
+      buildLockMask();
+
+      // 自动全屏：播放中鼠标静置 3 秒进入 CSS 全屏
+      artPlayerRef.current.on('play', () => {
+        autoFullscreenSuppressedRef.current = false;
+        scheduleAutoFullscreen();
+      });
+      artPlayerRef.current.on('pause', () => {
+        clearAutoFullscreenTimer();
+      });
+      artPlayerRef.current.on('document:mousemove', () => {
+        handleUserActivity();
+      });
+      artPlayerRef.current.on('document:touchmove', () => {
+        handleUserActivity();
+      });
+      artPlayerRef.current.on('document:touchend', () => {
+        handleUserActivity();
+      });
+      artPlayerRef.current.on('document:keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Escape' && artPlayerRef.current?.fullscreenWeb) {
+          artPlayerRef.current.fullscreenWeb = false;
+          return;
+        }
+        handleUserActivity();
+      });
+      artPlayerRef.current.on('fullscreenWeb', () => {
+        // 进入/退出全屏后停止计时；手动退出后本次播放不再自动进入
+        clearAutoFullscreenTimer();
+        autoFullscreenSuppressedRef.current = true;
+      });
 
       artPlayerRef.current.on('video:volumechange', () => {
         lastVolumeRef.current = artPlayerRef.current.volume;
