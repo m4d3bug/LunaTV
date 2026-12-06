@@ -211,6 +211,7 @@ function PlayPageClient() {
 
   // 锁屏 / 自动全屏相关
   const lockMaskRef = useRef<HTMLDivElement | null>(null);
+  const lockEntryRef = useRef<HTMLButtonElement | null>(null);
   const autoFullscreenTimerRef = useRef<NodeJS.Timeout | null>(null);
   // 手动退出全屏后抑制自动进入，直到下一次 play（重新播放）才解除
   const autoFullscreenSuppressedRef = useRef(false);
@@ -250,6 +251,20 @@ function PlayPageClient() {
     scheduleAutoFullscreen();
   };
 
+  const isPlayerFullscreen = () => {
+    const art = artPlayerRef.current;
+    return !!art && (!!art.fullscreen || !!art.fullscreenWeb);
+  };
+
+  // 全屏时常驻锁屏键：仅在“全屏且未锁定”时显示
+  const updateLockEntryVisibility = () => {
+    const btn = lockEntryRef.current;
+    if (!btn) return;
+    const art = artPlayerRef.current;
+    const show = !!art && isPlayerFullscreen() && !art.isLock;
+    btn.style.display = show ? 'flex' : 'none';
+  };
+
   const unlockPlayer = () => {
     const art = artPlayerRef.current;
     if (!art) return;
@@ -257,6 +272,7 @@ function PlayPageClient() {
     const $player = art.template.$player as HTMLElement;
     $player.classList.remove('art-lock');
     art.isLock = false;
+    updateLockEntryVisibility();
     art.notice.show = '已解锁';
   };
 
@@ -268,6 +284,7 @@ function PlayPageClient() {
     // 复用 ArtPlayer 内置 lock 类的样式（把控制栏移出可视区）
     $player.classList.add('art-lock');
     art.isLock = true;
+    updateLockEntryVisibility();
     clearAutoFullscreenTimer();
   };
 
@@ -278,6 +295,8 @@ function PlayPageClient() {
     const $player = art.template.$player as HTMLElement;
     const old = $player.querySelector('.luna-lock-mask');
     if (old) old.remove();
+    const oldEntry = $player.querySelector('.luna-lock-entry');
+    if (oldEntry) oldEntry.remove();
 
     const mask = document.createElement('div');
     mask.className = 'luna-lock-mask';
@@ -336,6 +355,43 @@ function PlayPageClient() {
     mask.appendChild(unlockBtn);
     $player.appendChild(mask);
     lockMaskRef.current = mask;
+
+    // 全屏常驻锁屏键（与解锁键同一位置，锁 ↔ 解锁同点）
+    const entryBtn = document.createElement('button');
+    entryBtn.className = 'luna-lock-entry';
+    entryBtn.type = 'button';
+    entryBtn.title = '锁定屏幕';
+    entryBtn.setAttribute('aria-label', '锁定屏幕');
+    entryBtn.style.cssText =
+      'position:absolute;left:16px;top:50%;transform:translateY(-50%);z-index:64;width:40px;height:40px;border:0;border-radius:50%;cursor:pointer;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);color:#fff;opacity:0.7;';
+    entryBtn.innerHTML =
+      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+    entryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      lockPlayer();
+    });
+    entryBtn.addEventListener('mouseenter', () => {
+      entryBtn.style.opacity = '1';
+    });
+    entryBtn.addEventListener('mouseleave', () => {
+      entryBtn.style.opacity = '0.7';
+    });
+    [
+      'dblclick',
+      'mousedown',
+      'mouseup',
+      'pointerdown',
+      'pointerup',
+      'touchstart',
+      'touchend',
+    ].forEach((ev) =>
+      entryBtn.addEventListener(ev, (e) => e.stopPropagation(), {
+        passive: true,
+      })
+    );
+    $player.appendChild(entryBtn);
+    lockEntryRef.current = entryBtn;
+    updateLockEntryVisibility();
   };
 
   // -----------------------------------------------------------------------------
@@ -609,6 +665,7 @@ function PlayPageClient() {
     clearAutoFullscreenTimer();
     autoFullscreenSuppressedRef.current = false;
     lockMaskRef.current = null;
+    lockEntryRef.current = null;
 
     if (artPlayerRef.current) {
       try {
@@ -1696,10 +1753,14 @@ function PlayPageClient() {
         }
         handleUserActivity();
       });
+      artPlayerRef.current.on('fullscreen', () => {
+        updateLockEntryVisibility();
+      });
       artPlayerRef.current.on('fullscreenWeb', () => {
         // 进入/退出全屏后停止计时；手动退出后本次播放不再自动进入
         clearAutoFullscreenTimer();
         autoFullscreenSuppressedRef.current = true;
+        updateLockEntryVisibility();
       });
 
       artPlayerRef.current.on('video:volumechange', () => {
