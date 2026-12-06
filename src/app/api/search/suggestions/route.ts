@@ -9,6 +9,8 @@ import { searchFromApi } from '@/lib/downstream';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
+// 依赖 request.cookies 读取登录态，显式标记动态，避免构建期静态化的 DynamicServerError 日志
+export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   try {

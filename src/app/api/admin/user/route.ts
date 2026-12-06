@@ -102,7 +102,6 @@ export async function POST(request: NextRequest) {
 
     // 查找目标用户条目（用户组操作和批量操作不需要）
     let targetEntry: any = null;
-    let isTargetAdmin = false;
 
     if (!['userGroup', 'batchUpdateUserGroups', 'setDefaultTag'].includes(action) && targetUsername) {
       targetEntry = adminConfig.UserConfig.Users.find(
@@ -116,9 +115,6 @@ export async function POST(request: NextRequest) {
       ) {
         return NextResponse.json({ error: '无法操作站长' }, { status: 400 });
       }
-
-      // 权限校验逻辑
-      isTargetAdmin = targetEntry?.role === 'admin';
     }
 
     // 权限校验逻辑

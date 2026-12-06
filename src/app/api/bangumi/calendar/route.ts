@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { getCacheTime } from '@/lib/config';
 
 export const runtime = 'nodejs';
+// 读取配置/no-store fetch 且带缓存头，显式标记动态，避免构建期静态化的 DynamicServerError 日志
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const controller = new AbortController();
